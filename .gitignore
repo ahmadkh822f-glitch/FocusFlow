@@ -1,0 +1,15 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+
+# Signing material - never commit real keystores or passwords
+keystore/*.jks
+keystore/*.keystore
+*.jks
+
+# Generated APK
+/FocusFlow.apk
