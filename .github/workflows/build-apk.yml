@@ -1,0 +1,90 @@
+name: Build FocusFlow APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p keystore
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > keystore/focusflow-release.jks
+            echo "Using release keystore from repository secrets."
+            echo "FF_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "FF_KEY_ALIAS=${KEY_ALIAS:-focusflow}" >> "$GITHUB_ENV"
+            echo "FF_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            echo "No KEYSTORE_BASE64 secret found: signing with an ephemeral CI key."
+            echo "The APK will be installable but not suitable for store updates."
+            keytool -genkeypair -noprompt \
+              -keystore keystore/focusflow-release.jks \
+              -storepass focusflow-ci-temp -keypass focusflow-ci-temp \
+              -alias focusflow -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=FocusFlow CI, OU=CI, O=FocusFlow, C=US"
+            echo "FF_STORE_PASSWORD=focusflow-ci-temp" >> "$GITHUB_ENV"
+            echo "FF_KEY_ALIAS=focusflow" >> "$GITHUB_ENV"
+            echo "FF_KEY_PASSWORD=focusflow-ci-temp" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        env:
+          FOCUSFLOW_KEYSTORE_PATH: keystore/focusflow-release.jks
+          FOCUSFLOW_KEYSTORE_PASSWORD: ${{ env.FF_STORE_PASSWORD }}
+          FOCUSFLOW_KEY_ALIAS: ${{ env.FF_KEY_ALIAS }}
+          FOCUSFLOW_KEY_PASSWORD: ${{ env.FF_KEY_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Collect APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk FocusFlow.apk
+          ls -lh FocusFlow.apk
+          sha256sum FocusFlow.apk
+
+      - name: Upload FocusFlow.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: FocusFlow-apk
+          path: FocusFlow.apk
+          if-no-files-found: error
